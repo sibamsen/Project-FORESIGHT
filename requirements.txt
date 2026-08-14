@@ -5,6 +5,7 @@ pandas
 numpy
 matplotlib
 requests
-scikit-learn
+scikit-learn==1.7.2
 pyarrow
 joblib
+huggingface_hub
