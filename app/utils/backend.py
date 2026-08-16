@@ -88,13 +88,39 @@ def load_weekly_sales():
 # ============================================================
 # FORECAST MODEL
 # ============================================================
+#
+# PRODUCTION MODEL
+#
+# The original model was approximately 389 MB.
+#
+# The optimized production model:
+#
+#     RandomForestRegressor
+#     n_estimators = 30
+#     max_depth = 12
+#     min_samples_leaf = 2
+#
+# Model size:
+#
+#     ~1.60 MB
+#
+# Test performance:
+#
+#     MAE  = 3.9832
+#     RMSE = 13.0601
+#     R2   = 0.9823
+#
+# This model is used for Streamlit deployment because it
+# provides excellent forecasting performance while being
+# dramatically smaller than the original model.
+# ============================================================
 
 @st.cache_resource
 def load_forecast_model():
 
     path = get_artifact_path(
-        MODEL_DIR / "forecast_model_compressed.pkl",
-        "models/forecast_model_compressed.pkl"
+        MODEL_DIR / "rf_30_depth12_leaf2.pkl",
+        "models/rf_30_depth12_leaf2.pkl"
     )
 
     return joblib.load(path)
@@ -692,6 +718,10 @@ def generate_forecast(
     forecast_dates = []
 
 
+    # --------------------------------------------------------
+    # USE THE FEATURES STORED INSIDE THE MODEL
+    # --------------------------------------------------------
+
     if hasattr(
         model,
         "feature_names_in_"
@@ -722,6 +752,10 @@ def generate_forecast(
             "has_promo"
         ]
 
+
+    # ========================================================
+    # ITERATIVE FORECAST
+    # ========================================================
 
     for _ in range(horizon):
 
@@ -795,8 +829,13 @@ def generate_forecast(
         )
 
 
+        # ----------------------------------------------------
+        # FEATURE ROW
+        # ----------------------------------------------------
+
         feature_row = pd.DataFrame([
             {
+
                 "rolling_mean_4":
                     rolling_mean_4,
 
@@ -842,12 +881,20 @@ def generate_forecast(
         ])
 
 
+        # ----------------------------------------------------
+        # REORDER COLUMNS TO MATCH TRAINING
+        # ----------------------------------------------------
+
         feature_row = (
             feature_row[
                 model_features
             ]
         )
 
+
+        # ----------------------------------------------------
+        # PREDICTION
+        # ----------------------------------------------------
 
         prediction = (
             model
@@ -864,6 +911,10 @@ def generate_forecast(
             2
         )
 
+
+        # ----------------------------------------------------
+        # UPDATE HISTORY FOR NEXT ITERATION
+        # ----------------------------------------------------
 
         values.append(
             prediction
@@ -905,11 +956,14 @@ def get_forecast(sku_id):
     sku = sku_id.strip()
 
 
+    # --------------------------------------------------------
+    # FIND RISK ACTION
+    # --------------------------------------------------------
+
     sku_risk = risk_df[
         risk_df["sku_id"]
         == sku
     ]
-
 
     if sku_risk.empty:
 
@@ -924,10 +978,18 @@ def get_forecast(sku_id):
         )
 
 
+    # --------------------------------------------------------
+    # LATEST DEMAND
+    # --------------------------------------------------------
+
     latest_demand = float(
         history.iloc[-1]["quantity"]
     )
 
+
+    # --------------------------------------------------------
+    # GENERATE FORECAST
+    # --------------------------------------------------------
 
     (
         forecast_dates,
@@ -936,6 +998,10 @@ def get_forecast(sku_id):
         history
     )
 
+
+    # --------------------------------------------------------
+    # FINAL RESULT
+    # --------------------------------------------------------
 
     return {
 
