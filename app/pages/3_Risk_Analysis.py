@@ -1,8 +1,12 @@
 import streamlit as st
 import pandas as pd
-import requests
 import matplotlib.pyplot as plt
 
+from utils.backend import (
+    get_risk_summary,
+    get_risk_distribution,
+    get_risk_products,
+)
 
 # ============================================================
 # PAGE CONFIGURATION
@@ -14,100 +18,19 @@ st.set_page_config(
     layout="wide"
 )
 
-
 # ============================================================
-# FASTAPI CONFIGURATION
-# ============================================================
-
-from utils.config import API_URL
-
-
-# ============================================================
-# API FUNCTIONS
-# ============================================================
-
-@st.cache_data(ttl=300)
-def get_risk_summary():
-
-    response = requests.get(
-        f"{API_URL}/risk/summary",
-        timeout=30
-    )
-
-    response.raise_for_status()
-
-    return response.json()
-
-
-@st.cache_data(ttl=300)
-def get_risk_distribution():
-
-    response = requests.get(
-        f"{API_URL}/risk/distribution",
-        timeout=30
-    )
-
-    response.raise_for_status()
-
-    return response.json()
-
-
-@st.cache_data(ttl=300)
-def get_risk_products(action):
-
-    response = requests.get(
-        f"{API_URL}/risk/products/{action}",
-        timeout=60
-    )
-
-    response.raise_for_status()
-
-    return response.json()
-
-
-# ============================================================
-# LOAD RISK DATA FROM FASTAPI
+# LOAD RISK DATA
 # ============================================================
 
 try:
-
     summary = get_risk_summary()
+    distribution_df = get_risk_distribution()
 
-    distribution = get_risk_distribution()
-
-except requests.exceptions.ConnectionError:
-
+except Exception as e:
     st.error(
-        "❌ Unable to connect to the Project FORESIGHT FastAPI backend."
+        f"❌ Unable to load Project FORESIGHT risk data: {e}"
     )
-
-    st.info(
-        "Start FastAPI with:\n\n"
-        "`uvicorn api.main:app --reload`"
-    )
-
     st.stop()
-
-except requests.exceptions.Timeout:
-
-    st.error(
-        "⏱️ The FastAPI request timed out."
-    )
-
-    st.info(
-        "Please make sure the backend is running correctly."
-    )
-
-    st.stop()
-
-except requests.exceptions.RequestException as e:
-
-    st.error(
-        f"❌ FastAPI request failed: {e}"
-    )
-
-    st.stop()
-
 
 # ============================================================
 # HEADER
@@ -125,28 +48,17 @@ st.markdown(
 
 st.divider()
 
-
 # ============================================================
 # RISK SUMMARY
 # ============================================================
 
 st.header("📊 Risk Distribution")
 
-
-# ============================================================
-# EXTRACT SUMMARY VALUES
-# ============================================================
-
 total_products = summary["total_products"]
-
 markdown_count = summary["markdown"]
-
 reorder_count = summary["reorder_now"]
-
 healthy_count = summary["healthy"]
-
 watch_count = summary["watch"]
-
 
 # ============================================================
 # SUMMARY METRICS
@@ -154,286 +66,169 @@ watch_count = summary["watch"]
 
 col1, col2, col3, col4, col5 = st.columns(5)
 
-
 with col1:
-
-    st.metric(
-        "Total Products",
-        f"{total_products:,}"
-    )
-
+    st.metric("Total Products", f"{total_products:,}")
 
 with col2:
-
-    st.metric(
-        "Markdown",
-        f"{markdown_count:,}"
-    )
-
+    st.metric("Markdown", f"{markdown_count:,}")
 
 with col3:
-
-    st.metric(
-        "Reorder Now",
-        f"{reorder_count:,}"
-    )
-
+    st.metric("Reorder Now", f"{reorder_count:,}")
 
 with col4:
-
-    st.metric(
-        "Healthy",
-        f"{healthy_count:,}"
-    )
-
+    st.metric("Healthy", f"{healthy_count:,}")
 
 with col5:
-
-    st.metric(
-        "Watch",
-        f"{watch_count:,}"
-    )
-
+    st.metric("Watch", f"{watch_count:,}")
 
 st.divider()
-
 
 # ============================================================
 # PIE CHART
 # ============================================================
 
-distribution_df = pd.DataFrame(
-    distribution
-)
+if not distribution_df.empty:
 
+    fig, ax = plt.subplots(figsize=(8, 6))
 
-fig, ax = plt.subplots(
-    figsize=(8, 6)
-)
+    ax.pie(
+        distribution_df["count"],
+        labels=distribution_df["action"],
+        autopct="%1.1f%%",
+        startangle=90,
+        pctdistance=0.70,
+        labeldistance=1.08
+    )
 
+    ax.set_title(
+        "Inventory Risk Distribution",
+        pad=15
+    )
 
-ax.pie(
-    distribution_df["count"],
-    labels=distribution_df["action"],
-    autopct="%1.1f%%",
-    startangle=90,
-    pctdistance=0.70,
-    labeldistance=1.08
-)
+    ax.axis("equal")
+    plt.tight_layout()
 
-
-ax.set_title(
-    "Inventory Risk Distribution",
-    pad=15
-)
-
-
-ax.axis("equal")
-
-
-plt.tight_layout()
-
-
-st.pyplot(
-    fig,
-    use_container_width=True
-)
-
-
-plt.close(fig)
-
+    st.pyplot(fig, use_container_width=True)
+    plt.close(fig)
 
 # ============================================================
 # DISTRIBUTION TABLE
 # ============================================================
 
-st.subheader(
-    "📋 Risk Distribution Details"
-)
-
+st.subheader("📋 Risk Distribution Details")
 
 display_distribution = distribution_df.copy()
 
+if not display_distribution.empty:
 
-display_distribution["count"] = (
-    display_distribution["count"]
-    .map(
-        lambda x: f"{x:,}"
+    display_distribution["count"] = (
+        display_distribution["count"]
+        .map(lambda x: f"{x:,}")
     )
-)
 
-
-display_distribution["percentage"] = (
-    display_distribution["percentage"]
-    .map(
-        lambda x: f"{x:.2f}%"
+    display_distribution["percentage"] = (
+        display_distribution["percentage"]
+        .map(lambda x: f"{x:.2f}%")
     )
-)
 
+    display_distribution.columns = [
+        "Action",
+        "Products",
+        "Percentage"
+    ]
 
-display_distribution.columns = [
-    "Action",
-    "Products",
-    "Percentage"
-]
-
-
-st.dataframe(
-    display_distribution,
-    use_container_width=True,
-    hide_index=True
-)
-
+    st.dataframe(
+        display_distribution,
+        use_container_width=True,
+        hide_index=True
+    )
 
 st.divider()
-
 
 # ============================================================
 # FILTER BY ACTION
 # ============================================================
 
-st.header(
-    "🔎 Filter by Action"
+st.header("🔎 Filter by Action")
+
+action_options = (
+    distribution_df["action"].tolist()
+    if not distribution_df.empty
+    else []
 )
 
+if action_options:
 
-action_options = [
-    item["action"]
-    for item in distribution
-]
-
-
-selected_action = st.selectbox(
-    "Choose Action",
-    action_options
-)
-
-
-# ============================================================
-# LOAD PRODUCTS FOR SELECTED ACTION
-# ============================================================
-
-try:
-
-    product_response = get_risk_products(
-        selected_action
+    selected_action = st.selectbox(
+        "Choose Action",
+        action_options
     )
 
-except requests.exceptions.ConnectionError:
+    # ========================================================
+    # LOAD PRODUCTS FOR SELECTED ACTION
+    # ========================================================
 
-    st.error(
-        "❌ Unable to connect to the FastAPI backend."
+    try:
+        products_df = get_risk_products(
+            selected_action
+        )
+
+    except Exception as e:
+        st.error(
+            f"❌ Unable to load products: {e}"
+        )
+        products_df = pd.DataFrame()
+
+    st.write(
+        f"**Total products: {len(products_df):,}**"
     )
 
-    st.stop()
+    if not products_df.empty:
 
-except requests.exceptions.Timeout:
+        st.dataframe(
+            products_df,
+            use_container_width=True,
+            hide_index=True
+        )
 
-    st.error(
-        "⏱️ Product request timed out."
-    )
+    else:
 
-    st.stop()
-
-except requests.exceptions.RequestException as e:
-
-    st.error(
-        f"❌ Unable to load products: {e}"
-    )
-
-    st.stop()
-
-
-# ============================================================
-# PRODUCT DATAFRAME
-# ============================================================
-
-products = product_response.get(
-    "products",
-    []
-)
-
-
-products_df = pd.DataFrame(
-    products
-)
-
-
-# ============================================================
-# PRODUCT COUNT
-# ============================================================
-
-st.write(
-    f"**Total products: {len(products_df):,}**"
-)
-
-
-# ============================================================
-# PRODUCT TABLE
-# ============================================================
-
-if not products_df.empty:
-
-    st.dataframe(
-        products_df,
-        use_container_width=True,
-        hide_index=True
-    )
-
-else:
-
-    st.info(
-        "No products found for this action."
-    )
-
+        st.info(
+            "No products found for this action."
+        )
 
 st.divider()
-
 
 # ============================================================
 # EXECUTIVE SUMMARY
 # ============================================================
 
-st.header(
-    "📌 Executive Summary"
-)
+st.header("📌 Executive Summary")
 
+if total_products > 0:
 
-# ============================================================
-# CALCULATE PERCENTAGES
-# ============================================================
+    markdown_percentage = (
+        markdown_count / total_products * 100
+    )
 
-markdown_percentage = (
-    markdown_count
-    / total_products
-    * 100
-)
+    reorder_percentage = (
+        reorder_count / total_products * 100
+    )
 
+    watch_percentage = (
+        watch_count / total_products * 100
+    )
 
-reorder_percentage = (
-    reorder_count
-    / total_products
-    * 100
-)
+    healthy_percentage = (
+        healthy_count / total_products * 100
+    )
 
+else:
 
-watch_percentage = (
-    watch_count
-    / total_products
-    * 100
-)
-
-
-healthy_percentage = (
-    healthy_count
-    / total_products
-    * 100
-)
-
-
-# ============================================================
-# EXECUTIVE SUMMARY CONTENT
-# ============================================================
+    markdown_percentage = 0
+    reorder_percentage = 0
+    watch_percentage = 0
+    healthy_percentage = 0
 
 st.markdown(
     f"""
@@ -450,22 +245,13 @@ st.markdown(
     """
 )
 
-
 st.divider()
-
 
 # ============================================================
 # KEY BUSINESS INSIGHT
 # ============================================================
 
-st.header(
-    "💡 Key Business Insight"
-)
-
-
-# ============================================================
-# INVENTORY SURPLUS INSIGHT
-# ============================================================
+st.header("💡 Key Business Insight")
 
 st.info(
     f"""
@@ -478,11 +264,6 @@ st.info(
     """
 )
 
-
-# ============================================================
-# REPLENISHMENT INSIGHT
-# ============================================================
-
 st.warning(
     f"""
     **Replenishment is also a significant priority.**
@@ -492,11 +273,6 @@ st.warning(
     reduce potential stockout risk.
     """
 )
-
-
-# ============================================================
-# HEALTHY INVENTORY INSIGHT
-# ============================================================
 
 st.warning(
     f"""
@@ -508,11 +284,6 @@ st.warning(
     """
 )
 
-
-# ============================================================
-# OVERALL BUSINESS RECOMMENDATION
-# ============================================================
-
 st.success(
     """
     **Overall recommendation:** Prioritize excess-inventory reduction
@@ -521,22 +292,13 @@ st.success(
     """
 )
 
-
 st.divider()
-
 
 # ============================================================
 # RECOMMENDED ACTIONS
 # ============================================================
 
-st.header(
-    "💡 Recommended Actions"
-)
-
-
-# ============================================================
-# REORDER ACTION
-# ============================================================
+st.header("💡 Recommended Actions")
 
 st.success(
     f"""
@@ -547,11 +309,6 @@ st.success(
     """
 )
 
-
-# ============================================================
-# WATCH ACTION
-# ============================================================
-
 st.warning(
     f"""
     ⚠️ **Monitor WATCH products carefully.**
@@ -560,11 +317,6 @@ st.warning(
     inventory monitoring before taking further action.
     """
 )
-
-
-# ============================================================
-# MARKDOWN ACTION
-# ============================================================
 
 st.info(
     f"""
@@ -577,11 +329,6 @@ st.info(
     """
 )
 
-
-# ============================================================
-# HEALTHY ACTION
-# ============================================================
-
 st.success(
     f"""
     💰 **Maintain the current stock strategy for HEALTHY products.**
@@ -591,7 +338,6 @@ st.success(
     """
 )
 
-
 # ============================================================
 # FOOTER
 # ============================================================
@@ -599,5 +345,5 @@ st.success(
 st.divider()
 
 st.caption(
-    "Project FORESIGHT • Inventory Risk Analysis powered by FastAPI"
+    "Project FORESIGHT • Inventory Risk Analysis powered by Streamlit-native backend"
 )

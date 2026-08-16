@@ -1,8 +1,11 @@
 import streamlit as st
 import pandas as pd
-import requests
 import matplotlib.pyplot as plt
 
+from utils.backend import (
+    get_risk_summary,
+    get_risk_distribution,
+)
 
 # ============================================================
 # PAGE CONFIGURATION
@@ -14,109 +17,29 @@ st.set_page_config(
     layout="wide"
 )
 
-
 # ============================================================
-# FASTAPI CONFIGURATION
-# ============================================================
-
-from utils.config import API_URL
-
-
-# ============================================================
-# API FUNCTIONS
-# ============================================================
-
-@st.cache_data(ttl=300)
-def get_risk_summary():
-
-    response = requests.get(
-        f"{API_URL}/risk/summary",
-        timeout=30
-    )
-
-    response.raise_for_status()
-
-    return response.json()
-
-
-@st.cache_data(ttl=300)
-def get_risk_distribution():
-
-    response = requests.get(
-        f"{API_URL}/risk/distribution",
-        timeout=30
-    )
-
-    response.raise_for_status()
-
-    return response.json()
-
-
-# ============================================================
-# LOAD DATA FROM FASTAPI
+# LOAD DATA
 # ============================================================
 
 try:
-
     summary = get_risk_summary()
+    distribution_df = get_risk_distribution()
 
-    distribution = get_risk_distribution()
-
-
-except requests.exceptions.ConnectionError:
-
+except Exception as e:
     st.error(
-        "❌ Unable to connect to the Project FORESIGHT FastAPI backend."
+        f"❌ Unable to load Project FORESIGHT risk data: {e}"
     )
-
-    st.info(
-        "Start FastAPI with:\n\n"
-        "`uvicorn api.main:app --reload`"
-    )
-
     st.stop()
-
-
-except requests.exceptions.Timeout:
-
-    st.error(
-        "⏱️ The FastAPI request timed out."
-    )
-
-    st.info(
-        "Please make sure the backend is running correctly."
-    )
-
-    st.stop()
-
-
-except requests.exceptions.RequestException as e:
-
-    st.error(
-        f"❌ FastAPI request failed: {e}"
-    )
-
-    st.stop()
-
 
 # ============================================================
 # EXTRACT VALUES
 # ============================================================
 
 total_products = summary["total_products"]
-
 markdown_count = summary["markdown"]
-
 reorder_count = summary["reorder_now"]
-
 healthy_count = summary["healthy"]
-
 watch_count = summary["watch"]
-
-
-# ============================================================
-# CALCULATE PERCENTAGES
-# ============================================================
 
 if total_products > 0:
 
@@ -139,13 +62,9 @@ if total_products > 0:
 else:
 
     markdown_percentage = 0
-
     reorder_percentage = 0
-
     watch_percentage = 0
-
     healthy_percentage = 0
-
 
 # ============================================================
 # HEADER
@@ -163,71 +82,43 @@ st.markdown(
 
 st.divider()
 
-
 # ============================================================
 # RECOMMENDATION SUMMARY
 # ============================================================
 
 st.header("📌 Recommendation Summary")
 
-
 col1, col2, col3, col4 = st.columns(4)
 
-
-# ------------------------------------------------------------
-# REORDER
-# ------------------------------------------------------------
-
 with col1:
-
     st.metric(
         "🔴 Reorder Immediately",
         f"{reorder_count:,}",
         f"{reorder_percentage:.2f}%"
     )
 
-
-# ------------------------------------------------------------
-# WATCH
-# ------------------------------------------------------------
-
 with col2:
-
     st.metric(
         "🟡 Watch Closely",
         f"{watch_count:,}",
         f"{watch_percentage:.2f}%"
     )
 
-
-# ------------------------------------------------------------
-# HEALTHY
-# ------------------------------------------------------------
-
 with col3:
-
     st.metric(
         "🟢 Healthy Products",
         f"{healthy_count:,}",
         f"{healthy_percentage:.2f}%"
     )
 
-
-# ------------------------------------------------------------
-# MARKDOWN
-# ------------------------------------------------------------
-
 with col4:
-
     st.metric(
         "🔵 Markdown Required",
         f"{markdown_count:,}",
         f"{markdown_percentage:.2f}%"
     )
 
-
 st.divider()
-
 
 # ============================================================
 # RECOMMENDATION DISTRIBUTION
@@ -235,84 +126,45 @@ st.divider()
 
 st.header("📊 Recommendation Distribution")
 
+if not distribution_df.empty:
 
-distribution_df = pd.DataFrame(
-    distribution
-)
+    fig, ax = plt.subplots(figsize=(10, 5))
 
-
-fig, ax = plt.subplots(
-    figsize=(10, 5)
-)
-
-
-bars = ax.bar(
-    distribution_df["action"],
-    distribution_df["count"]
-)
-
-
-# ------------------------------------------------------------
-# ADD VALUES ABOVE BARS
-# ------------------------------------------------------------
-
-for bar in bars:
-
-    height = bar.get_height()
-
-    ax.text(
-        bar.get_x() + bar.get_width() / 2,
-        height,
-        f"{int(height):,}",
-        ha="center",
-        va="bottom",
-        fontsize=10
+    bars = ax.bar(
+        distribution_df["action"],
+        distribution_df["count"]
     )
 
+    for bar in bars:
 
-ax.set_xlabel(
-    "Inventory Action"
-)
+        height = bar.get_height()
 
-ax.set_ylabel(
-    "Number of Products"
-)
+        ax.text(
+            bar.get_x() + bar.get_width() / 2,
+            height,
+            f"{int(height):,}",
+            ha="center",
+            va="bottom",
+            fontsize=10
+        )
 
-ax.set_title(
-    "Inventory Recommendation Distribution"
-)
+    ax.set_xlabel("Inventory Action")
+    ax.set_ylabel("Number of Products")
+    ax.set_title("Inventory Recommendation Distribution")
 
+    plt.xticks(rotation=0)
+    plt.tight_layout()
 
-plt.xticks(
-    rotation=0
-)
-
-
-plt.tight_layout()
-
-
-st.pyplot(
-    fig,
-    use_container_width=True
-)
-
-
-plt.close(fig)
-
+    st.pyplot(fig, use_container_width=True)
+    plt.close(fig)
 
 st.divider()
-
 
 # ============================================================
 # PRIORITY ACTIONS
 # ============================================================
 
 st.header("📋 Priority Actions")
-
-
-# ============================================================
-# IMMEDIATE REPLENISHMENT
-# ============================================================
 
 st.success(
     f"""
@@ -324,11 +176,6 @@ st.success(
     """
 )
 
-
-# ============================================================
-# MONITORING
-# ============================================================
-
 st.warning(
     f"""
     ⚠️ **Monitor WATCH products carefully.**
@@ -338,11 +185,6 @@ st.warning(
     is taken.
     """
 )
-
-
-# ============================================================
-# EXCESS INVENTORY
-# ============================================================
 
 st.info(
     f"""
@@ -355,11 +197,6 @@ st.info(
     """
 )
 
-
-# ============================================================
-# HEALTHY INVENTORY
-# ============================================================
-
 st.success(
     f"""
     💰 **Maintain the current stock strategy for HEALTHY products.**
@@ -370,16 +207,13 @@ st.success(
     """
 )
 
-
 st.divider()
-
 
 # ============================================================
 # EXECUTIVE SUMMARY
 # ============================================================
 
 st.header("📌 Executive Summary")
-
 
 st.markdown(
     f"""
@@ -400,20 +234,13 @@ st.markdown(
     """
 )
 
-
 st.divider()
-
 
 # ============================================================
 # KEY BUSINESS INSIGHTS
 # ============================================================
 
 st.header("💡 Key Business Insights")
-
-
-# ============================================================
-# INSIGHT 1 — INVENTORY SURPLUS
-# ============================================================
 
 if markdown_percentage >= 50:
 
@@ -443,11 +270,6 @@ else:
         """
     )
 
-
-# ============================================================
-# INSIGHT 2 — STOCKOUT RISK
-# ============================================================
-
 if reorder_percentage >= 15:
 
     st.warning(
@@ -472,11 +294,6 @@ else:
         as REORDER NOW.
         """
     )
-
-
-# ============================================================
-# INSIGHT 3 — HEALTHY INVENTORY
-# ============================================================
 
 if healthy_percentage < 20:
 
@@ -503,15 +320,12 @@ else:
         """
     )
 
-
 # ============================================================
 # OVERALL BUSINESS PRIORITY
 # ============================================================
 
 st.divider()
-
 st.header("🎯 Overall Business Priority")
-
 
 if markdown_percentage >= 50 and reorder_percentage >= 15:
 
@@ -561,7 +375,6 @@ else:
         """
     )
 
-
 # ============================================================
 # FOOTER
 # ============================================================
@@ -569,5 +382,5 @@ else:
 st.divider()
 
 st.caption(
-    "Project FORESIGHT • Business Recommendations powered by FastAPI"
+    "Project FORESIGHT • Business Recommendations powered by Streamlit-native backend"
 )
