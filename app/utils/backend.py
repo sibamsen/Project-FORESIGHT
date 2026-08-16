@@ -14,6 +14,7 @@ from huggingface_hub import hf_hub_download
 BASE_DIR = Path(__file__).resolve().parents[2]
 
 DATA_DIR = BASE_DIR / "data" / "processed"
+DEPLOYMENT_DIR = BASE_DIR / "data" / "deployment"
 MODEL_DIR = BASE_DIR / "models"
 
 
@@ -27,10 +28,15 @@ HF_ARTIFACT_REPO = os.getenv(
 )
 
 
-def get_artifact_path(local_path: Path, hf_filename: str) -> str:
+def get_artifact_path(
+    local_path: Path,
+    hf_filename: str
+) -> str:
     """
-    Use the local artifact when developing locally.
-    Otherwise download it from the Hugging Face Dataset repository.
+    Use the local artifact during development.
+
+    If the local artifact does not exist, download the
+    corresponding artifact from the Hugging Face Dataset repo.
     """
 
     if local_path.exists():
@@ -49,6 +55,7 @@ def get_artifact_path(local_path: Path, hf_filename: str) -> str:
 
 @st.cache_data
 def load_risk_data():
+
     path = get_artifact_path(
         DATA_DIR / "risk_scoring.parquet",
         "data/processed/risk_scoring.parquet"
@@ -63,6 +70,7 @@ def load_risk_data():
 
 @st.cache_data
 def load_weekly_sales():
+
     path = get_artifact_path(
         DATA_DIR / "weekly_sales.parquet",
         "data/processed/weekly_sales.parquet"
@@ -70,7 +78,9 @@ def load_weekly_sales():
 
     df = pd.read_parquet(path)
 
-    df["date"] = pd.to_datetime(df["date"])
+    df["date"] = pd.to_datetime(
+        df["date"]
+    )
 
     return df
 
@@ -91,36 +101,71 @@ def load_forecast_model():
 
 
 # ============================================================
-# MASTER DATA
+# KPI DEPLOYMENT ARTIFACTS
 # ============================================================
-
-MASTER_COLUMNS = [
-    "date",
-    "total_value",
-    "profit",
-    "customer_id",
-    "sku_id",
-    "store_id",
-    "category"
-]
+#
+# IMPORTANT:
+#
+# The deployed application no longer loads:
+#
+#     master_df.parquet
+#
+# for KPI operations.
+#
+# Instead it uses the small pre-aggregated artifacts:
+#
+#     kpi_summary.parquet
+#     monthly_revenue.parquet
+#     category_revenue.parquet
+#     revenue_risk.parquet
+#
+# These were generated locally from the original
+# 9.96-million-row master dataframe.
+# ============================================================
 
 
 @st.cache_data
-def load_master_data():
+def load_kpi_summary_data():
 
     path = get_artifact_path(
-        DATA_DIR / "master_df.parquet",
-        "data/processed/master_df.parquet"
+        DEPLOYMENT_DIR / "kpi_summary.parquet",
+        "data/deployment/kpi_summary.parquet"
     )
 
-    df = pd.read_parquet(
-        path,
-        columns=MASTER_COLUMNS
+    return pd.read_parquet(path)
+
+
+@st.cache_data
+def load_monthly_revenue_data():
+
+    path = get_artifact_path(
+        DEPLOYMENT_DIR / "monthly_revenue.parquet",
+        "data/deployment/monthly_revenue.parquet"
     )
 
-    df["date"] = pd.to_datetime(df["date"])
+    return pd.read_parquet(path)
 
-    return df
+
+@st.cache_data
+def load_category_revenue_data():
+
+    path = get_artifact_path(
+        DEPLOYMENT_DIR / "category_revenue.parquet",
+        "data/deployment/category_revenue.parquet"
+    )
+
+    return pd.read_parquet(path)
+
+
+@st.cache_data
+def load_revenue_risk_data():
+
+    path = get_artifact_path(
+        DEPLOYMENT_DIR / "revenue_risk.parquet",
+        "data/deployment/revenue_risk.parquet"
+    )
+
+    return pd.read_parquet(path)
 
 
 # ============================================================
@@ -132,21 +177,15 @@ def get_kpi_summary(
     sku="ALL"
 ):
 
-    master_df = load_master_data()
+    df = load_kpi_summary_data()
 
-    filtered = master_df
-
-    if category != "ALL":
-        filtered = filtered[
-            filtered["category"] == category
-        ]
-
-    if sku != "ALL":
-        filtered = filtered[
-            filtered["sku_id"] == sku
-        ]
+    filtered = df[
+        (df["category"] == category)
+        & (df["sku"] == sku)
+    ]
 
     if filtered.empty:
+
         return {
             "revenue": 0,
             "profit": 0,
@@ -155,27 +194,29 @@ def get_kpi_summary(
             "stores": 0
         }
 
+    row = filtered.iloc[0]
+
     return {
         "revenue": round(
-            float(filtered["total_value"].sum()),
+            float(row["revenue"]),
             2
         ),
 
         "profit": round(
-            float(filtered["profit"].sum()),
+            float(row["profit"]),
             2
         ),
 
         "customers": int(
-            filtered["customer_id"].nunique()
+            row["customers"]
         ),
 
         "products": int(
-            filtered["sku_id"].nunique()
+            row["products"]
         ),
 
         "stores": int(
-            filtered["store_id"].nunique()
+            row["stores"]
         )
     }
 
@@ -186,10 +227,13 @@ def get_kpi_summary(
 
 def get_categories():
 
-    master_df = load_master_data()
+    df = load_kpi_summary_data()
 
     categories = (
-        master_df["category"]
+        df.loc[
+            df["filter_type"] == "CATEGORY",
+            "category"
+        ]
         .dropna()
         .astype(str)
         .unique()
@@ -205,10 +249,13 @@ def get_categories():
 
 def get_skus():
 
-    weekly_sales = load_weekly_sales()
+    df = load_kpi_summary_data()
 
     skus = (
-        weekly_sales["sku_id"]
+        df.loc[
+            df["filter_type"] == "SKU",
+            "sku"
+        ]
         .dropna()
         .astype(str)
         .unique()
@@ -220,17 +267,20 @@ def get_skus():
 
 def get_skus_by_category(category):
 
-    master_df = load_master_data()
+    df = load_kpi_summary_data()
 
-    if category == "ALL":
-        filtered = master_df
-    else:
-        filtered = master_df[
-            master_df["category"] == category
+    sku_rows = df[
+        df["filter_type"] == "SKU"
+    ]
+
+    if category != "ALL":
+
+        sku_rows = sku_rows[
+            sku_rows["category"] == category
         ]
 
     return sorted(
-        filtered["sku_id"]
+        sku_rows["sku"]
         .dropna()
         .astype(str)
         .unique()
@@ -247,47 +297,39 @@ def get_monthly_revenue(
     sku="ALL"
 ):
 
-    master_df = load_master_data()
+    df = load_monthly_revenue_data()
 
-    filtered = master_df
-
-    if category != "ALL":
-        filtered = filtered[
-            filtered["category"] == category
-        ]
-
-    if sku != "ALL":
-        filtered = filtered[
-            filtered["sku_id"] == sku
-        ]
+    filtered = df[
+        (df["category"] == category)
+        & (df["sku"] == sku)
+    ]
 
     if filtered.empty:
+
         return pd.DataFrame(
-            columns=["month", "revenue"]
+            columns=[
+                "month",
+                "revenue"
+            ]
         )
 
-    monthly = (
-        filtered
-        .assign(
-            month=filtered["date"]
-            .dt.to_period("M")
-            .astype(str)
-        )
-        .groupby("month")["total_value"]
-        .sum()
-        .reset_index()
-        .rename(
-            columns={
-                "total_value": "revenue"
-            }
-        )
+    result = (
+        filtered[
+            [
+                "month",
+                "revenue"
+            ]
+        ]
+        .sort_values("month")
+        .reset_index(drop=True)
     )
 
-    monthly["revenue"] = (
-        monthly["revenue"].round(2)
+    result["revenue"] = (
+        result["revenue"]
+        .round(2)
     )
 
-    return monthly
+    return result
 
 
 # ============================================================
@@ -299,44 +341,100 @@ def get_top_categories(
     sku="ALL"
 ):
 
-    master_df = load_master_data()
+    df = load_kpi_summary_data()
 
-    filtered = master_df
+    # --------------------------------------------------------
+    # ALL categories / ALL SKUs
+    # --------------------------------------------------------
 
-    if category != "ALL":
-        filtered = filtered[
-            filtered["category"] == category
-        ]
+    if category == "ALL" and sku == "ALL":
 
-    if sku != "ALL":
-        filtered = filtered[
-            filtered["sku_id"] == sku
-        ]
+        result = df[
+            df["filter_type"] == "CATEGORY"
+        ][
+            [
+                "category",
+                "revenue"
+            ]
+        ].copy()
 
-    if filtered.empty:
+        result = (
+            result
+            .sort_values(
+                "revenue",
+                ascending=False
+            )
+            .head(10)
+            .reset_index(drop=True)
+        )
+
+        result["revenue"] = (
+            result["revenue"]
+            .round(2)
+        )
+
+        return result
+
+
+    # --------------------------------------------------------
+    # Specific category
+    # --------------------------------------------------------
+
+    if category != "ALL" and sku == "ALL":
+
+        result = df[
+            (df["filter_type"] == "CATEGORY")
+            & (df["category"] == category)
+        ][
+            [
+                "category",
+                "revenue"
+            ]
+        ].copy()
+
+        result["revenue"] = (
+            result["revenue"]
+            .round(2)
+        )
+
+        return result.reset_index(drop=True)
+
+
+    # --------------------------------------------------------
+    # Specific SKU
+    #
+    # The original implementation groups by category.
+    # A SKU belongs to one category, so we retrieve that
+    # category from the pre-aggregated SKU row.
+    # --------------------------------------------------------
+
+    sku_rows = df[
+        (df["filter_type"] == "SKU")
+        & (df["sku"] == sku)
+    ]
+
+    if sku_rows.empty:
+
         return pd.DataFrame(
-            columns=["category", "revenue"]
+            columns=[
+                "category",
+                "revenue"
+            ]
         )
 
-    result = (
-        filtered
-        .groupby("category")["total_value"]
-        .sum()
-        .sort_values(ascending=False)
-        .head(10)
-        .reset_index()
-        .rename(
-            columns={
-                "total_value": "revenue"
-            }
-        )
-    )
+    result = sku_rows[
+        [
+            "category",
+            "revenue"
+        ]
+    ].copy()
 
     result["revenue"] = (
-        result["revenue"].round(2)
+        result["revenue"]
+        .round(2)
     )
 
-    return result
+    return result.reset_index(drop=True)
 
 
 # ============================================================
@@ -345,44 +443,35 @@ def get_top_categories(
 
 def get_revenue_at_risk():
 
-    risk_df = load_risk_data()
-    master_df = load_master_data()
+    df = load_revenue_risk_data()
 
-    risk_skus = (
-        risk_df.loc[
-            risk_df["recommended_action"]
-            == "REORDER NOW",
-            "sku_id"
-        ]
-        .dropna()
-        .unique()
-    )
+    if df.empty:
 
-    if len(risk_skus) == 0:
         return pd.DataFrame(
-            columns=["sku_id", "revenue"]
+            columns=[
+                "sku_id",
+                "revenue"
+            ]
         )
-
-    filtered = master_df[
-        master_df["sku_id"].isin(risk_skus)
-    ]
 
     result = (
-        filtered
-        .groupby("sku_id")["total_value"]
-        .sum()
-        .sort_values(ascending=False)
-        .head(10)
-        .reset_index()
-        .rename(
-            columns={
-                "total_value": "revenue"
-            }
+        df[
+            [
+                "sku_id",
+                "revenue"
+            ]
+        ]
+        .sort_values(
+            "revenue",
+            ascending=False
         )
+        .head(10)
+        .reset_index(drop=True)
     )
 
     result["revenue"] = (
-        result["revenue"].round(2)
+        result["revenue"]
+        .round(2)
     )
 
     return result
@@ -403,23 +492,41 @@ def get_risk_summary():
     )
 
     return {
-        "total_products": len(risk_df),
 
-        "markdown": int(
-            counts.get("MARKDOWN", 0)
-        ),
+        "total_products":
+            len(risk_df),
 
-        "reorder_now": int(
-            counts.get("REORDER NOW", 0)
-        ),
+        "markdown":
+            int(
+                counts.get(
+                    "MARKDOWN",
+                    0
+                )
+            ),
 
-        "healthy": int(
-            counts.get("HEALTHY", 0)
-        ),
+        "reorder_now":
+            int(
+                counts.get(
+                    "REORDER NOW",
+                    0
+                )
+            ),
 
-        "watch": int(
-            counts.get("WATCH", 0)
-        )
+        "healthy":
+            int(
+                counts.get(
+                    "HEALTHY",
+                    0
+                )
+            ),
+
+        "watch":
+            int(
+                counts.get(
+                    "WATCH",
+                    0
+                )
+            )
     }
 
 
@@ -439,6 +546,7 @@ def get_risk_distribution():
     total = len(risk_df)
 
     if total == 0:
+
         return pd.DataFrame(
             columns=[
                 "action",
@@ -448,12 +556,18 @@ def get_risk_distribution():
         )
 
     result = pd.DataFrame({
-        "action": counts.index.astype(str),
-        "count": counts.values
+
+        "action":
+            counts.index.astype(str),
+
+        "count":
+            counts.values
     })
 
     result["percentage"] = (
-        result["count"] / total * 100
+        result["count"]
+        / total
+        * 100
     ).round(2)
 
     return result
@@ -475,6 +589,7 @@ def get_risk_products(action):
     ]
 
     if action not in valid_actions:
+
         raise ValueError(
             "Invalid risk action."
         )
@@ -499,13 +614,15 @@ def get_forecast_history(sku_id):
 
     history = (
         weekly_sales[
-            weekly_sales["sku_id"] == sku
+            weekly_sales["sku_id"]
+            == sku
         ]
         .sort_values("date")
         .copy()
     )
 
     if history.empty:
+
         raise ValueError(
             f"SKU {sku} not found"
         )
@@ -516,7 +633,10 @@ def get_forecast_history(sku_id):
     ]
 
     if "promo_count" in history.columns:
-        columns.append("promo_count")
+
+        columns.append(
+            "promo_count"
+        )
 
     return history[columns]
 
@@ -550,6 +670,7 @@ def generate_forecast(
     )
 
     if len(history) < 8:
+
         raise ValueError(
             "At least 8 weeks of history are required."
         )
@@ -563,20 +684,27 @@ def generate_forecast(
         )
 
     else:
+
         recent_promo_count = 0
+
 
     forecast_values = []
     forecast_dates = []
+
 
     if hasattr(
         model,
         "feature_names_in_"
     ):
+
         model_features = (
-            model.feature_names_in_.tolist()
+            model
+            .feature_names_in_
+            .tolist()
         )
 
     else:
+
         model_features = [
             "rolling_mean_4",
             "rolling_std_4",
@@ -594,6 +722,7 @@ def generate_forecast(
             "has_promo"
         ]
 
+
     for _ in range(horizon):
 
         next_date = (
@@ -606,34 +735,56 @@ def generate_forecast(
         lag_4 = values[-4]
         lag_8 = values[-8]
 
-        recent_values = pd.Series(values)
+        recent_values = pd.Series(
+            values
+        )
 
         rolling_mean_4 = (
-            recent_values.tail(4).mean()
+            recent_values
+            .tail(4)
+            .mean()
         )
 
         rolling_std_4 = (
-            recent_values.tail(4).std()
+            recent_values
+            .tail(4)
+            .std()
         )
 
-        if pd.isna(rolling_std_4):
+        if pd.isna(
+            rolling_std_4
+        ):
+
             rolling_std_4 = 0.0
 
         rolling_mean_8 = (
-            recent_values.tail(8).mean()
+            recent_values
+            .tail(8)
+            .mean()
         )
 
         expanding_mean = (
-            recent_values.mean()
+            recent_values
+            .mean()
         )
 
         weekofyear = int(
-            next_date.isocalendar().week
+            next_date
+            .isocalendar()
+            .week
         )
 
-        month = int(next_date.month)
-        year = int(next_date.year)
-        quarter = int(next_date.quarter)
+        month = int(
+            next_date.month
+        )
+
+        year = int(
+            next_date.year
+        )
+
+        quarter = int(
+            next_date.quarter
+        )
 
         promo_count = float(
             recent_promo_count
@@ -642,6 +793,7 @@ def generate_forecast(
         has_promo = int(
             promo_count > 0
         )
+
 
         feature_row = pd.DataFrame([
             {
@@ -689,13 +841,18 @@ def generate_forecast(
             }
         ])
 
+
         feature_row = (
-            feature_row[model_features]
+            feature_row[
+                model_features
+            ]
         )
 
-        prediction = model.predict(
-            feature_row
-        )[0]
+
+        prediction = (
+            model
+            .predict(feature_row)[0]
+        )
 
         prediction = max(
             0,
@@ -707,16 +864,25 @@ def generate_forecast(
             2
         )
 
-        values.append(prediction)
-        dates.append(next_date)
+
+        values.append(
+            prediction
+        )
+
+        dates.append(
+            next_date
+        )
 
         forecast_values.append(
             prediction
         )
 
         forecast_dates.append(
-            next_date.strftime("%Y-%m-%d")
+            next_date.strftime(
+                "%Y-%m-%d"
+            )
         )
+
 
     return (
         forecast_dates,
@@ -730,7 +896,6 @@ def generate_forecast(
 
 def get_forecast(sku_id):
 
-    weekly_sales = load_weekly_sales()
     risk_df = load_risk_data()
 
     history = get_forecast_history(
@@ -739,37 +904,52 @@ def get_forecast(sku_id):
 
     sku = sku_id.strip()
 
+
     sku_risk = risk_df[
-        risk_df["sku_id"] == sku
+        risk_df["sku_id"]
+        == sku
     ]
 
+
     if sku_risk.empty:
+
         risk_action = "UNKNOWN"
 
     else:
+
         risk_action = str(
             sku_risk.iloc[0][
                 "recommended_action"
             ]
         )
 
+
     latest_demand = float(
         history.iloc[-1]["quantity"]
     )
 
-    forecast_dates, forecast_values = (
-        generate_forecast(history)
+
+    (
+        forecast_dates,
+        forecast_values
+    ) = generate_forecast(
+        history
     )
 
+
     return {
-        "sku_id": sku,
 
-        "latest_demand": round(
-            latest_demand,
-            2
-        ),
+        "sku_id":
+            sku,
 
-        "forecast_horizon_weeks": 6,
+        "latest_demand":
+            round(
+                latest_demand,
+                2
+            ),
+
+        "forecast_horizon_weeks":
+            6,
 
         "forecast_dates":
             forecast_dates,
@@ -777,11 +957,12 @@ def get_forecast(sku_id):
         "forecast":
             forecast_values,
 
-        "average_forecast": round(
-            sum(forecast_values)
-            / len(forecast_values),
-            2
-        ),
+        "average_forecast":
+            round(
+                sum(forecast_values)
+                / len(forecast_values),
+                2
+            ),
 
         "risk":
             risk_action
